@@ -80,16 +80,26 @@ def revisions(db, identifier):
     )
 
 
-def new_revision(db, document, body):
-    entries = []
-    for i, part in enumerate(re.split(r"\n\s*\n", body.text), 1):
+def chunk_text(text, *, size=800, overlap=0):
+    """Return original and privacy-filtered chunks with canonical paragraph offsets."""
+    if size < 1 or not 0 <= overlap < size:
+        raise ValueError("Expected 0 <= overlap < size")
+    for number, part in enumerate(re.split(r"\n\s*\n", text), 1):
         paragraph = part.strip()
         masked = mask_private(paragraph)
-        for offset in range(0, len(paragraph), 800):
-            entries.append({
-                "text": paragraph[offset:offset + 800], "location": f"paragraph:{i}:{offset}",
-                "vector": lexical_vector(masked[offset:offset + 800]), "privacy_version": INDEX_PRIVACY_VERSION,
-            })
+        for offset in range(0, len(paragraph), size - overlap):
+            end = offset + size
+            yield f"paragraph:{number}:{offset}", paragraph[offset:end], masked[offset:end]
+            if end >= len(paragraph):
+                break
+
+
+def new_revision(db, document, body):
+    entries = [
+        {"text": original, "location": location, "vector": lexical_vector(masked),
+         "privacy_version": INDEX_PRIVACY_VERSION}
+        for location, original, masked in chunk_text(body.text)
+    ]
     if not entries:
         raise HTTPException(422, "文档正文为空")
     if len(entries) > 100:

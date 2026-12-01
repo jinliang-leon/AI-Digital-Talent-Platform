@@ -27,6 +27,7 @@ def create_app(settings=None):
         if config.profile == "local":
             (ROOT / ".runtime").mkdir(exist_ok=True)
         app.state.settings = config
+        app.state.chat_tasks = set()
         app.state.fernet = Fernet(config.contact_key.encode())
         app.state.engine = make_engine(config.database_url)
         app.state.storage = LocalStorage(config.storage_path) if config.profile == "local" else MinioStorage(config)

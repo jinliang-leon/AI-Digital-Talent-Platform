@@ -182,3 +182,34 @@ def test_model_malformed_output_has_safe_diagnostic():
         model = OpenAICompatible(client, "https://test.example.invalid/v1", token_urlsafe(24), "test-model")
         with pytest.raises(ModelError, match="MODEL_OUTPUT_INVALID"):
             model.structured([], ResumeExtraction)
+
+def test_long_resume_windows_keep_exact_canonical_evidence():
+    from backend.app.ai_resume.documents import TextBlock
+    from backend.app.ai_resume.structured import MAX_MODEL_INPUT, ResumeExtraction, extract_professional_facts
+    from backend.app.core.ai_client import StructuredResult, Usage
+
+    first = "Built a Qwen retrieval pipeline for professional documents."
+    last = "Implemented a FastAPI SSE transport for interview tools."
+    paragraph = first + "\n" + ("synthetic professional material. " * 1990) + "\n" + last
+    block = TextBlock("pdf-3", paragraph, "page:3", "pdf")
+    calls = []
+
+    class LocalContract:
+        def structured(self, messages, schema):
+            assert schema is ResumeExtraction
+            assert len(messages[1]["content"]) <= MAX_MODEL_INPUT
+            calls.append(messages[1]["content"])
+            entries = []
+            for source in json.loads(messages[1]["content"]):
+                for quote in (first, last):
+                    if quote in source["text"]:
+                        entries.append({"section": "project", "block_id": source["block_id"], "quote": quote})
+            return StructuredResult(schema.model_validate({"items": entries}), Usage(12, 4))
+
+    result = extract_professional_facts((block,), LocalContract(), external_processing_authorized=True)
+    assert 2 <= len(calls) <= 5
+    assert result.usage == Usage(12 * len(calls), 4 * len(calls))
+    assert [item.quote for item in result.evidence] == [first, last]
+    for item in result.evidence:
+        assert (item.block_id, item.source) == ("pdf-3", "page:3")
+        assert paragraph[item.start:item.end] == item.quote

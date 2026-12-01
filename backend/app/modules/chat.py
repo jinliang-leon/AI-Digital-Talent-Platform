@@ -23,6 +23,7 @@ from ..models import Application, LoginSession, User, utcnow
 from . import applications, interview_ai, jobs, knowledge, talent_search
 
 router = APIRouter()
+SCOPE_FIELDS = ("job_id", "knowledge_base_id", "application_id")
 logger = logging.getLogger(__name__)
 
 
@@ -36,6 +37,7 @@ class ChatTurn(Input):
     job_id: str | None = Field(None, max_length=36)
     knowledge_base_id: str | None = Field(None, max_length=36)
     application_id: str | None = Field(None, max_length=36)
+    inherit_scope: bool = False
 
 
 class RecruitmentAction(Input):
@@ -49,6 +51,17 @@ def own_session(db, actor, identifier):
     if not scope:
         raise HTTPException(404, "会话不存在或不可访问")
     return scope
+
+
+def resolve_scope(db, actor, session_id, body):
+    if not body.inherit_scope or any(getattr(body, key) for key in SCOPE_FIELDS):
+        return body
+    previous = db.scalar(select(ChatMessage.result).where(
+        ChatMessage.session_id == session_id, ChatMessage.status == "completed",
+    ).order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(1))
+    if not previous or previous.get("role") != actor.role:
+        return body
+    return body.model_copy(update={key: previous.get(key) for key in SCOPE_FIELDS})
 
 
 def valid_login(login, actor_id):
@@ -195,6 +208,19 @@ def visible_result(db, actor, turn):
             data = {"status": "answered", "citations": refreshed}
     return {"intent": intent, "data": protect_tool_data(intent, data)}
 
+def launch_worker(tasks, engine, settings, turn_id, actor_id, login_id, body):
+    work = asyncio.create_task(asyncio.to_thread(worker, engine, settings, turn_id, actor_id, login_id, body))
+    tasks.add(work)
+
+    def finish(future):
+        tasks.discard(future)
+        if not future.cancelled() and (error := future.exception()):
+            logger.error("chat background task failed id=%s type=%s", turn_id, type(error).__name__)
+
+    work.add_done_callback(finish)
+    return work
+
+
 def event(kind, data):
     return f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -230,6 +256,7 @@ async def stream(identifier: str, body: ChatTurn, request: Request, db: DB, acto
     cleaned = clean_model_text(body.query)
     if not cleaned:
         raise HTTPException(422, "请使用岗位和招聘相关描述")
+    body = resolve_scope(db, actor, scope.id, body)
     if body.knowledge_base_id:
         knowledge.visible_base(db, actor, body.knowledge_base_id)
     if body.application_id:
@@ -248,18 +275,18 @@ async def stream(identifier: str, body: ChatTurn, request: Request, db: DB, acto
         db.rollback()
         raise HTTPException(409, "请求已提交，请从历史记录恢复") from exc
     turn_id, trace_id = turn.id, turn.trace_id
-    engine, settings = request.app.state.engine, request.app.state.settings
+    state = request.app.state
 
     async def generate():
-        work = asyncio.create_task(asyncio.to_thread(worker, engine, settings, turn_id, actor_id, login_id, body))
-        yield event("meta", {"trace_id": trace_id, "message_id": turn_id})
+        work = launch_worker(state.chat_tasks, state.engine, state.settings, turn_id, actor_id, login_id, body)
+        yield event("meta", {"trace_id": trace_id, "message_id": turn_id, "query": cleaned})
         while not work.done():
             await asyncio.wait({work}, timeout=10)
             if not work.done():
                 yield ": heartbeat\n\n"
         try:
             await work
-            with Session(engine) as history:
+            with Session(state.engine) as history:
                 saved = history.get(ChatMessage, turn_id)
                 current = history.get(User, actor_id)
                 login = history.get(LoginSession, login_id)

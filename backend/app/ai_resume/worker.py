@@ -1,13 +1,16 @@
 """Durable SQL queue shared by the local and Compose worker processes."""
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import timedelta
 from hashlib import sha256
 import logging
+from threading import Event, Thread
 from time import sleep
 from uuid import uuid4
 
 import httpx
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..core.ai_client import ModelError, OpenAICompatible
@@ -24,6 +27,8 @@ from .structured import PROMPT_VERSION, extract_professional_facts
 
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+LEASE_DURATION = timedelta(minutes=2)
+HEARTBEAT_SECONDS = 30
 
 
 def enqueue(db, upload, kind, trace_id):
@@ -39,16 +44,53 @@ def claim(engine):
             and_(AsyncTask.status == "queued", AsyncTask.available_at <= now),
             and_(AsyncTask.status == "running", AsyncTask.lease_until <= now),
         )
-        row = db.execute(select(AsyncTask.id, AsyncTask.attempts).where(ready)
-                         .order_by(AsyncTask.available_at, AsyncTask.id).limit(1)).first()
+        candidate = select(AsyncTask.id, AsyncTask.attempts).where(ready).order_by(
+            AsyncTask.available_at, AsyncTask.id).limit(1)
+        if engine.dialect.name == "postgresql":
+            candidate = candidate.with_for_update(skip_locked=True)
+        row = db.execute(candidate).first()
         if row is None:
             return None
         token = uuid4().hex
         result = db.execute(update(AsyncTask).where(AsyncTask.id == row.id, ready,
                              AsyncTask.attempts == row.attempts).values(status="running",
-                             lease_token=token, lease_until=now + timedelta(minutes=16),
+                             lease_token=token, lease_until=now + LEASE_DURATION,
                              attempts=row.attempts + 1))
         return (row.id, token) if result.rowcount == 1 else None
+
+
+def live_lease(task_id, token, now):
+    return and_(AsyncTask.id == task_id, AsyncTask.status == "running", AsyncTask.lease_token == token,
+                AsyncTask.lease_until > now)
+
+
+def renew_lease(engine, task_id, token):
+    with Session(engine) as db, db.begin():
+        now = utcnow()
+        changed = db.execute(update(AsyncTask).where(live_lease(task_id, token, now))
+                             .values(lease_until=now + LEASE_DURATION))
+        return changed.rowcount == 1
+
+
+@contextmanager
+def maintain_lease(engine, task_id, token):
+    stop = Event()
+
+    def heartbeat():
+        while not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                if not renew_lease(engine, task_id, token):
+                    return
+            except SQLAlchemyError as exc:
+                logger.warning("worker lease heartbeat failed task=%s type=%s", task_id, type(exc).__name__)
+
+    thread = Thread(target=heartbeat, name="resume-lease", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1)
 
 
 def read_source(storage, key, digest, size):
@@ -63,8 +105,8 @@ def read_source(storage, key, digest, size):
 
 def process(engine, storage, settings, task_id, token):
     with Session(engine) as db:
-        task = db.get(AsyncTask, task_id)
-        if not task or task.status != "running" or task.lease_token != token:
+        task = db.scalar(select(AsyncTask).where(live_lease(task_id, token, utcnow())))
+        if not task:
             return
         upload = db.get(ResumeUpload, task.upload_id)
         batch = db.get(ResumeBatch, upload.batch_id)
@@ -74,6 +116,14 @@ def process(engine, storage, settings, task_id, token):
         db.expunge_all()
 
     trace = Trace(settings, task.trace_id)
+    try:
+        with maintain_lease(engine, task_id, token):
+            execute_task(engine, storage, settings, task, upload, key, authorized, trace)
+    finally:
+        trace.flush()
+
+
+def execute_task(engine, storage, settings, task, upload, key, authorized, trace):
     blocks, evidence, vectors = [], [], []
     error, retryable = None, False
     try:
@@ -112,32 +162,29 @@ def process(engine, storage, settings, task_id, token):
         logger.error("worker error trace=%s type=%s", task.trace_id, type(exc).__name__)
         error, retryable = "TASK_INTERNAL_ERROR", True
 
-    try:
-        with trace.step("resume.task_write", task_kind=task.kind, attempt=task.attempts) as metadata, \
-                Session(engine) as db, db.begin():
-            retry = error and retryable and task.attempts < MAX_ATTEMPTS
-            status = "queued" if retry else ("failed" if error else "succeeded")
-            metadata.update(task_status=status, error_code=error)
-            result = db.execute(update(AsyncTask).where(AsyncTask.id == task_id,
-                                AsyncTask.lease_token == token, AsyncTask.status == "running").values(
-                status=status, error=error,
-                lease_token=None, lease_until=None,
-                available_at=utcnow() + timedelta(seconds=2 ** task.attempts) if retry else utcnow()))
-            if result.rowcount != 1:
-                metadata["task_status"] = "lease_replaced"
-                return
-            if task.kind == "parse":
-                changes = {"blocks": [asdict(block) for block in blocks]} if blocks else {}
-                if not retry:
-                    changes.update(status="parse_failed" if error else "review_pending",
-                                   error=error, evidence=evidence)
-                if changes:
-                    db.execute(update(ResumeUpload).where(ResumeUpload.id == upload.id,
-                               ResumeUpload.status == "queued").values(**changes, version=ResumeUpload.version + 1))
-            elif not error:
-                db.add_all(vectors)
-    finally:
-        trace.flush()
+    with trace.step("resume.task_write", task_kind=task.kind, attempt=task.attempts) as metadata, \
+            Session(engine) as db, db.begin():
+        retry = error and retryable and task.attempts < MAX_ATTEMPTS
+        status = "queued" if retry else ("failed" if error else "succeeded")
+        metadata.update(task_status=status, error_code=error)
+        now = utcnow()
+        result = db.execute(update(AsyncTask).where(live_lease(task.id, task.lease_token, now)).values(
+            status=status, error=error,
+            lease_token=None, lease_until=None,
+            available_at=now + timedelta(seconds=2 ** task.attempts) if retry else now))
+        if result.rowcount != 1:
+            metadata["task_status"] = "lease_replaced"
+            return
+        if task.kind == "parse":
+            changes = {"blocks": [asdict(block) for block in blocks]} if blocks else {}
+            if not retry:
+                changes.update(status="parse_failed" if error else "review_pending",
+                               error=error, evidence=evidence)
+            if changes:
+                db.execute(update(ResumeUpload).where(ResumeUpload.id == upload.id,
+                           ResumeUpload.status == "queued").values(**changes, version=ResumeUpload.version + 1))
+        elif not error:
+            db.add_all(vectors)
 
 
 def run_once(engine, storage, settings):

@@ -47,11 +47,11 @@ const submit = (value) => e("button", {type: "submit", class: "button primary"},
 const params = (value) => new URLSearchParams(value).toString();
 const post = (url, value) => api(url, "POST", value);
 const patch = (url, value) => api(url, "PATCH", value);
-async function api(path, method = "GET", body, raw = false) {
+async function api(path, method = "GET", body, raw = false, signal) {
   const headers = new Headers(token ? {Authorization: "Bearer " + token} : {});
   const binary = body instanceof Blob;
   if (body !== undefined) headers.set("Content-Type", binary ? "application/octet-stream" : "application/json");
-  const res = await fetch("/api/v1" + path, {method, headers, body: binary ? body : JSON.stringify(body)});
+  const res = await fetch("/api/v1" + path, {method, headers, signal, body: binary ? body : JSON.stringify(body)});
   if (res.status === 401 && user) { logoutUI("登录已失效，请重新登录。"); throw Error("登录已失效"); }
   if (!res.ok) throw Error((await res.json().catch(() => ({}))).message || "请求失败（" + res.status + "）");
   if (raw) return res;
@@ -538,8 +538,8 @@ async function showInterviewAI(appId) {
         b("确认审核",()=>reason("审核证据",why=>post("/analyses/"+analysis.id+"/review",{note:why}))))),
     table(["题数","模型","操作"],guides.map(guide=>[String(guide.questions.length),guide.model,b("查看题目",()=>showGuide(guide,appId),"link")]))));
 }
-async function chatEvents(path, body, handle) {
-  const response=await api(path,"POST",body,true);
+async function chatEvents(path, body, handle, signal) {
+  const response=await api(path,"POST",body,true,signal);
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer="";
   try {
@@ -576,17 +576,37 @@ async function showChat(scope) {
   const pane=d("chat-history",history.map(turn=>d("result-card",e("strong",{},turn.query),chatAnswer(turn.result))));
   const fields=d("fields",choices("job_id","关联岗位",[["","不指定"],...jobsData.items.map(item=>[item.id,item.title])]),
     choices("knowledge_base_id","知识库",[["","不指定"],...bases.map(item=>[item.id,item.title])]),
-    choices("application_id","应聘记录",[["","不指定"],...applicationsData.items.map(item=>[item.id,item.candidate_name+" · "+item.job_title])]));
-  showModal(scope.title,d("dialog-details",b("刷新历史",()=>showChat(scope)),pane,
+    choices("application_id","应聘记录",[["","不指定"],...applicationsData.items.map(item=>[item.id,item.candidate_name+" · "+item.job_title])]),
+    check("inherit_scope","沿用上轮范围",false));
+  let streamController;
+  const stop=b("停止接收",()=>streamController?.abort(),"",true);
+  showModal(scope.title,d("dialog-details",d("actions",b("刷新历史",()=>showChat(scope)),stop),pane,
     queryPanel("输入招聘问题或继续追问",async(data,output)=>{
-      const body={client_id:crypto.randomUUID(),query:data.query,...Object.fromEntries(
+      const body={client_id:crypto.randomUUID(),query:data.query,inherit_scope:data.inherit_scope==="on",...Object.fromEntries(
         ["job_id","knowledge_base_id","application_id"].map(key=>[key,data[key]||null]))};
-      let complete=false;
-      await chatEvents(path+"/stream",body,(kind,payload)=>{
-        if(kind==="meta") output.replaceChildren(d("empty","模型正在处理 · "+payload.trace_id));
-        if(kind==="result"||kind==="error") {complete=true;output.replaceChildren(e("strong",{},data.query),chatAnswer(payload));}
-      });
-      if(!complete) output.replaceChildren(d("form-error","响应中断。请刷新历史记录。"));
+      const controller=new AbortController();
+      streamController=controller;
+      stop.disabled=false;
+      let complete=false, safeQuery="";
+      try {
+        await chatEvents(path+"/stream",body,(kind,payload)=>{
+          if(kind==="meta") {
+            safeQuery=payload.query??"";
+            output.replaceChildren(d("empty","模型正在处理 · "+payload.trace_id));
+          }
+          if(kind==="result"||kind==="error") {
+            complete=true;
+            output.replaceChildren(e("strong",{},safeQuery),chatAnswer(payload));
+          }
+        },controller.signal);
+        if(!complete) output.replaceChildren(d("form-error","响应中断。请刷新历史记录。"));
+      } catch(err) {
+        if(!controller.signal.aborted) throw err;
+        output.replaceChildren(d("empty","已停止接收。任务仍可在历史记录中查看。"));
+      } finally {
+        stop.disabled=true;
+        streamController=undefined;
+      }
     },[fields])));
 }
 async function chatPage() {

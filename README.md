@@ -147,6 +147,8 @@ python scripts/smoke_resume.py
 python scripts/smoke_resume.py --real-model
 python scripts/smoke_assistant.py
 python scripts/benchmark_recruitment.py
+python scripts/evaluate_retrieval.py
+python scripts/evaluate_rag_chunks.py
 python scripts/evaluate_offline.py --report .runtime/evaluation-offline.json
 python scripts/evaluate_offline.py --live-extraction --report .runtime/evaluation-live.json
 # 正式 Compose 依赖验收
@@ -177,4 +179,4 @@ RAG 把当前授权版本的精确脱敏引文及局部编号发给模型。模�
 | DeepEval | CI 执行固定集 ExactMatch 和真实 RAG 的评审任务，最新结果见 PR Checks |
 | Compose | Linux CI 已通过 PostgreSQL、pgvector、Redis、MinIO 就绪检查、Alembic 一致性和真实招聘及简历冒烟。Windows Docker Desktop Linux 引擎仍访问受限 |
 
-开发记录中的指标均来自注明的本地合成测试环境。
+开发指标记录实际环境及合成数据规模。源码、面试和演示路径见 [核心代码阅读指南](docs/16_核心代码阅读指南.md) 与 [演示与验收指南](docs/19_项目演示与验收指南.md)。

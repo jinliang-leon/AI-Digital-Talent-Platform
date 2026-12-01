@@ -35,6 +35,26 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider -rs
           npm --prefix frontend run check
+          python scripts/evaluate_retrieval.py --report .runtime/retrieval-lexical.json
+          python scripts/evaluate_rag_chunks.py --report .runtime/rag-chunks.json
+      - name: Record bounded synthetic performance
+        run: |
+          python scripts/setup_env.py --profile local
+          for count in 300 1000 3000; do
+            python scripts/benchmark_recruitment.py --count "$count" --concurrency 6 --requests 24 \
+              --report ".runtime/performance-$count.json"
+          done
+      - name: Upload synthetic retrieval and performance reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-lexical-retrieval
+          path: |
+            .runtime/retrieval-lexical.json
+            .runtime/rag-chunks.json
+            .runtime/performance-*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
       - name: Run DeepEval exact-match regression on the fixed dataset
         env:
           DEEPEVAL_TELEMETRY_OPT_OUT: '1'
@@ -55,7 +75,7 @@ jobs:
           python-version: '3.12'
       - name: Prepare synthetic integration environment
         run: |
-          python -m pip install -r requirements-core.txt -r requirements-test.txt
+          python -m pip install -r requirements.txt -r requirements-test.txt
           python scripts/setup_env.py --profile compose
           docker compose config --quiet
       - name: Build and start Compose
@@ -67,6 +87,10 @@ jobs:
           docker compose exec -T api python -m alembic check
           python scripts/smoke_phase_one.py --require-compose
           python scripts/smoke_resume.py
+      - name: Verify PostgreSQL Worker concurrency and leases
+        env:
+          TALENT_RUN_POSTGRES_TEST: '1'
+        run: python -m pytest -q -p no:cacheprovider tests/test_worker_postgres.py
       - name: Verify persisted pgvector index data
         run: |
           test "$(docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U talent -d talent -Atc \
@@ -115,12 +139,18 @@ jobs:
           curl --fail --silent --retry 12 --retry-connrefused http://127.0.0.1:18000/health/ready > /dev/null
           python scripts/evaluate_recruitment.py --url http://127.0.0.1:18000 \
             --judge-model qwen2.5:7b --judge-ollama-url http://127.0.0.1:11434 --report .runtime/rag-evaluation.json
+      - name: Compare production ranking using local BGE
+        run: |
+          docker exec talent-eval-ollama ollama pull bge-m3:latest
+          python scripts/evaluate_retrieval.py --bge --report .runtime/retrieval-bge.json
       - name: Upload sanitized evaluation report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: synthetic-rag-evaluation
-          path: .runtime/rag-evaluation.json
+          path: |
+            .runtime/rag-evaluation.json
+            .runtime/retrieval-bge.json
           include-hidden-files: true
           if-no-files-found: ignore
       - name: Stop local model service
@@ -129,3 +159,44 @@ jobs:
           if docker container inspect talent-eval-ollama >/dev/null 2>&1; then
             docker rm -f talent-eval-ollama
           fi
+
+  browser-preview:
+    name: Browser preview on synthetic data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    env:
+      TALENT_EXTERNAL_AI_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare isolated synthetic preview
+        run: |
+          python -m pip install -r requirements-core.txt -r requirements-test.txt
+          python scripts/setup_env.py --profile local
+          python -m backend.app.cli migrate
+          python -m backend.app.cli seed
+          npm install --prefix "$RUNNER_TEMP/talent-browser" --no-audit --no-fund playwright
+          "$RUNNER_TEMP/talent-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Start real application and capture browser screens
+        run: |
+          python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 18000 --no-access-log > "$RUNNER_TEMP/preview-api.log" 2>&1 &
+          api_pid=$!
+          node frontend/server.mjs > "$RUNNER_TEMP/preview-web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 12 --retry-connrefused http://127.0.0.1:5173/health/ready > /dev/null
+          NODE_PATH="$RUNNER_TEMP/talent-browser/node_modules" node scripts/browser_preview.cjs
+      - name: Upload browser screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: talent-platform-browser-preview
+          path: .runtime/browser-preview/*.png
+          include-hidden-files: true
+          if-no-files-found: error

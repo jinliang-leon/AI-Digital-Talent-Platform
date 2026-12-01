@@ -75,11 +75,11 @@ class Trace:
         settings = self.settings
         if not self.spans or not (settings.langfuse_url and settings.langfuse_public_key and settings.langfuse_secret_key):
             return False
-        url = urlsplit(settings.langfuse_url)
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
-            logger.warning("Langfuse endpoint configuration invalid")
-            return False
         try:
+            url = urlsplit(settings.langfuse_url)
+            if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+                logger.warning("Langfuse endpoint configuration invalid")
+                return False
             root_id = uuid4().hex[:16]
             root = {"traceId": self.trace_id, "spanId": root_id, "name": "talent.workflow", "kind": 1,
                     "startTimeUnixNano": min(span["startTimeUnixNano"] for span in self.spans),

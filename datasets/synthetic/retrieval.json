@@ -1,0 +1,238 @@
+{
+  "version": "v1",
+  "documents": [
+    {
+      "id": "listing-us",
+      "text": "美国站服装运营，负责父子变体、商品详情页 Listing A/B 测试和转化率复盘。"
+    },
+    {
+      "id": "ads-us",
+      "text": "美国站 Sponsored Products 投放，按搜索词调价，跟踪 ACOS、ROAS 及广告预算。"
+    },
+    {
+      "id": "fba-plan",
+      "text": "FBA 补货计划，按周销量、采购交期与在途库存预测断货，制定安全库存。"
+    },
+    {
+      "id": "sourcing",
+      "text": "跨境服装采购跟单，按起订量、样衣交付与供应商报价选择面料工厂。"
+    },
+    {
+      "id": "service-us",
+      "text": "Amazon US 英文客服，使用英文处理尺码咨询、退货和站内售后。"
+    },
+    {
+      "id": "design",
+      "text": "女装服装设计，维护 Tech Pack、尺码版型、面料和打样修改。"
+    },
+    {
+      "id": "ai-rag",
+      "text": "FastAPI AI 应用开发，使用 Embedding、RRF 和 RAG 生成带引文的招聘问答。"
+    },
+    {
+      "id": "listing-ads",
+      "text": "美国站服装团队，优化 listing 页面，并对照 Sponsored Products 广告 ACOS。"
+    },
+    {
+      "id": "ads-eu",
+      "text": "德国站 PPC 广告预算与搜索词调价， monitored campaign ROAS. 无美国站经历。"
+    },
+    {
+      "id": "warehouse",
+      "text": "国内仓库操作，按清单完成收货、拣货、打包和发货。"
+    },
+    {
+      "id": "analytics",
+      "text": "Amazon US 运营分析，汇总广告转化、详情页流量和退货原因，制作指标看板。"
+    },
+    {
+      "id": "fba-cost",
+      "text": "跨境头程物流和 FBA 仓储费核算，统计长期库存及移除费用。"
+    },
+    {
+      "id": "shopify",
+      "text": "Shopify 独立站商品图和英文产品文案，梳理产品详情与品牌风格。"
+    },
+    {
+      "id": "finance",
+      "text": "财务核对采购成本、物流发票、应付账款和平台结算。"
+    },
+    {
+      "id": "interview",
+      "text": "设计跨境电商岗位面试题库和评分标准，管理面试日程及招聘反馈。"
+    },
+    {
+      "id": "returns",
+      "text": "Amazon 美国站售后，追踪退货，Escalate buyer complaints and fit issues in English."
+    },
+    {
+      "id": "ai-vector",
+      "text": "以 Qwen 和 BGE 实现 SQL Worker 与多语言人才向量检索，验证 Recall 和 NDCG。"
+    },
+    {
+      "id": "compliance",
+      "text": "审核亚马逊商品详情页面合规性，检查图片声明、服装材料和描述用词。"
+    },
+    {
+      "id": "strategy",
+      "text": "规划女装款式上市节奏、商品生命周期和品牌定位。"
+    },
+    {
+      "id": "supply-mixed",
+      "text": "管理衣服 SKU 周计划，核对在途库存、补货安全量和供应商最晚交付日。"
+    },
+    {
+      "id": "tooling",
+      "text": "Python 招聘助手用 Tool Calling 路由只读工具，通过 SSE 返回进度和业务证据。"
+    },
+    {
+      "id": "docs-ocr",
+      "text": "使用 Tesseract OCR 和版面提取把扫描简历变成带原文页码的文档块。"
+    },
+    {
+      "id": "ops-social",
+      "text": "负责短视频脚本、达人合作和站外促销，关注内容曝光。"
+    },
+    {
+      "id": "inventory-local",
+      "text": "统计本地畅销款安全库存及到货周期，安排零售店补货。"
+    }
+  ],
+  "queries": [
+    {
+      "query": "US 商品详情 Listing 变体转化",
+      "relevant": {
+        "listing-us": 3,
+        "listing-ads": 2,
+        "analytics": 1,
+        "compliance": 1
+      },
+      "reason": "优先美国站详情页实操，数据与内容合规为辅助证据。"
+    },
+    {
+      "query": "美国服装 Amazon advertising ACOS 预算",
+      "relevant": {
+        "ads-us": 3,
+        "listing-ads": 2,
+        "analytics": 1
+      },
+      "reason": "美国站广告投放为高相关，只有德国站预算落在地域条件外。"
+    },
+    {
+      "query": "FBA 采购周期在途安全库存",
+      "relevant": {
+        "fba-plan": 3,
+        "supply-mixed": 2,
+        "fba-cost": 1,
+        "inventory-local": 1
+      },
+      "reason": "同时看 FBA、在途和交期，纯仓库操作无关。"
+    },
+    {
+      "query": "Tech Pack garment fit sampling",
+      "relevant": {
+        "design": 3,
+        "sourcing": 1
+      },
+      "reason": "版型与 Tech Pack 是主证据，供应商样衣跟进为部分相关。"
+    },
+    {
+      "query": "多轮客服 English 尺码退货 亚马逊美国站",
+      "relevant": {
+        "service-us": 3,
+        "returns": 3,
+        "analytics": 1
+      },
+      "reason": "英语尺码和退货处理为主，统计原因是次要。"
+    },
+    {
+      "query": "招聘 RAG hybrid retrieval exact citation",
+      "relevant": {
+        "ai-rag": 3,
+        "ai-vector": 2,
+        "tooling": 1
+      },
+      "reason": "引用型 RAG 为主，向量召回和工具证据为相关基础。"
+    },
+    {
+      "query": "BGE embedding 召回评估",
+      "relevant": {
+        "ai-vector": 3,
+        "ai-rag": 2
+      },
+      "reason": "有 BGE 与召回指标最贴合。"
+    },
+    {
+      "query": "雇佣工作台 tool calling SSE",
+      "relevant": {
+        "tooling": 3,
+        "ai-rag": 1
+      },
+      "reason": "工具路由和 SSE 都出现时才是高相关。"
+    },
+    {
+      "query": "扫描文件 OCR 引用页码",
+      "relevant": {
+        "docs-ocr": 3,
+        "ai-rag": 1
+      },
+      "reason": "扫描解析与出处同现，普通问答引用低相关。"
+    },
+    {
+      "query": "服装供应商报价 MOQ 和样衣交付",
+      "relevant": {
+        "sourcing": 3,
+        "supply-mixed": 1,
+        "design": 1
+      },
+      "reason": "采购谈判与跟单为主，打样和交期关联。"
+    },
+    {
+      "query": "FBA long-term storage removal fee",
+      "relevant": {
+        "fba-cost": 3,
+        "fba-plan": 1
+      },
+      "reason": "仓储移除费用为目标，FBA 需求计划为邻近技能。"
+    },
+    {
+      "query": "德语区欧洲站 PPC 投放",
+      "relevant": {
+        "ads-eu": 3,
+        "ads-us": 1
+      },
+      "reason": "欧洲站地域满足，另站 PPC 技能可复核。"
+    },
+    {
+      "query": "岗位面试过程中需要反馈留痕",
+      "relevant": {
+        "interview": 3,
+        "tooling": 1
+      },
+      "reason": "有面试安排和反馈最符合。"
+    },
+    {
+      "query": "Kubernetes GPU GPU 调度内核维护",
+      "relevant": {},
+      "reason": "固定语料无 Kubernetes 或内核维护经历，观察无结果查询误报。"
+    },
+    {
+      "query": "亚马逊美国站版型合规与图片说明",
+      "relevant": {
+        "compliance": 3,
+        "design": 1,
+        "listing-us": 1
+      },
+      "reason": "商品合规和素材要求为主，服装版型及页面经验为补充。"
+    },
+    {
+      "query": "能做供应端交货预警和服装库存消耗预测的人",
+      "relevant": {
+        "supply-mixed": 3,
+        "fba-plan": 3,
+        "inventory-local": 1
+      },
+      "reason": "要求在途和交货周期，排除只执行仓内作业的记录。"
+    }
+  ]
+}

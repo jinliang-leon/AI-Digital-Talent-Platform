@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
+from backend.app.ai_resume import worker
 from backend.app.ai_resume.worker import claim, process, run_once
 from backend.app.models import utcnow
 from backend.app.resume_models import AsyncTask
@@ -116,3 +117,46 @@ def test_concurrent_batch_intake_isolates_duplicates_and_invalid_files(client, h
     assert not run_once(state.engine, state.storage, state.settings)
     finalized = client.get(base, headers=hr).json()["uploads"]
     assert Counter(item["status"] for item in finalized) == {"review_pending": 12, "duplicate": 4, "rejected": 1}
+
+def test_worker_lease_can_be_renewed_and_expiry_fences_old_owner(client, headers, monkeypatch):
+    hr = headers["hr"]
+    batch = client.post("/api/v1/resume-batches", headers=hr, json={"synthetic": True}).json()["id"]
+    item = client.post(f"/api/v1/resume-batches/{batch}/files?filename=lease-privacy-test.txt",
+                       headers={**hr, "Content-Type": "application/octet-stream"},
+                       content=b"SYNTHETIC task for renewal and write fencing").json()
+    state = client.app.state
+    instant = utcnow() + timedelta(seconds=1)
+    monkeypatch.setattr(worker, "utcnow", lambda: instant)
+    task_id, old_token = claim(state.engine)
+    assert task_id == item["tasks"][0]["id"]
+
+    instant += worker.LEASE_DURATION - timedelta(seconds=1)
+    assert worker.renew_lease(state.engine, task_id, old_token)
+    instant += timedelta(seconds=1)
+    assert claim(state.engine) is None
+
+    real_extract = worker.extract_document
+    def finish_after_expiry(filename, data):
+        nonlocal instant
+        instant += worker.LEASE_DURATION
+        return real_extract(filename, data)
+
+    monkeypatch.setattr(worker, "extract_document", finish_after_expiry)
+    process(state.engine, state.storage, state.settings, task_id, old_token)
+    assert not worker.renew_lease(state.engine, task_id, old_token)
+    with Session(state.engine) as db:
+        task = db.get(AsyncTask, task_id)
+        assert task.status == "running" and task.attempts == 1
+
+    monkeypatch.setattr(worker, "extract_document", real_extract)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(lambda _: claim(state.engine), range(4)))
+    owners = [result for result in claimed if result is not None]
+    assert len(owners) == 1 and owners[0][0] == task_id
+    new_token = owners[0][1]
+    assert new_token != old_token
+    process(state.engine, state.storage, state.settings, task_id, old_token)
+    process(state.engine, state.storage, state.settings, task_id, new_token)
+    with Session(state.engine) as db:
+        task = db.get(AsyncTask, task_id)
+        assert task.status == "succeeded" and task.attempts == 2 and task.lease_token is None

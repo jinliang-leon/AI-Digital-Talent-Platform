@@ -10,8 +10,10 @@ from ..core.ai_client import OpenAICompatible, Usage
 from ..core.privacy import DOCUMENT_DIRECTIVE, has_private, mask_private
 from .documents import DocumentError, TextBlock
 
-PROMPT_VERSION = "resume-evidence-v1"
+PROMPT_VERSION = "resume-evidence-v2"
 MAX_MODEL_INPUT = 45_000
+MAX_MODEL_WINDOWS = 5
+FRAGMENT_LENGTH = 12_000
 MAX_ITEMS = 90
 MAX_QUOTE = 750
 Section = Literal["education", "employment", "project", "skill", "certificate", "preference", "summary"]
@@ -102,24 +104,66 @@ def verify_evidence(payload: object, blocks: tuple[TextBlock, ...]) -> tuple[Ver
     return tuple(result)
 
 
+def model_windows(blocks):
+    """Pack a bounded number of payloads and retain a map to the original block IDs."""
+    windows, window = [], []
+    originals = {}
+    length = 2
+    for block in blocks:
+        if not block.text.strip():
+            continue
+        start = 0
+        while start < len(block.text):
+            end = min(start + FRAGMENT_LENGTH, len(block.text))
+            fragment_id = block.id if len(block.text) <= FRAGMENT_LENGTH else f"{block.id}~{start}"
+            text = block.text[start:end]
+            if text.strip():
+                item = json.dumps({"block_id": fragment_id, "text": text}, ensure_ascii=False)
+                if length + len(item) + 2 > MAX_MODEL_INPUT:
+                    windows.append(window)
+                    window, length = [], 2
+                window.append((TextBlock(fragment_id, text, block.location, block.method), item))
+                originals[fragment_id] = block.id
+                length += len(item) + 2
+            if end == len(block.text):
+                break
+            start = end - MAX_QUOTE
+    if window:
+        windows.append(window)
+    if not windows:
+        raise DocumentError("NO_PROFESSIONAL_TEXT")
+    if len(windows) > MAX_MODEL_WINDOWS:
+        raise DocumentError("MODEL_INPUT_LIMIT")
+    return windows, originals
+
+
 def extract_professional_facts(
     blocks: tuple[TextBlock, ...], model: OpenAICompatible, *, external_processing_authorized: bool = False
 ) -> ExtractedResume:
     if not external_processing_authorized:
         raise DocumentError("MODEL_DATA_AUTHORIZATION_REQUIRED")
     redacted = redact_working_copy(blocks)
-    document_json = json.dumps([{"block_id": block.id, "text": block.text}
-                                for block in redacted if block.text.strip()], ensure_ascii=False)
-    if document_json == "[]":
-        raise DocumentError("NO_PROFESSIONAL_TEXT")
-    if len(document_json) > MAX_MODEL_INPUT:
-        raise DocumentError("MODEL_INPUT_LIMIT")
-    result = model.structured([
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": document_json},
-    ], ResumeExtraction)
-    evidence = verify_evidence(result.value, redacted)
+    if len({block.id for block in blocks}) != len(blocks):
+        raise DocumentError("DUPLICATE_SOURCE_BLOCK")
+    windows, source_ids = model_windows(redacted)
+    items = {}
+    usages = []
+    for window in windows:
+        blocks_in_window, serialized = zip(*window, strict=True)
+        result = model.structured([
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "[" + ", ".join(serialized) + "]"},
+        ], ResumeExtraction)
+        usages.append(result.usage)
+        for item in verify_evidence(result.value, blocks_in_window):
+            key = (item.section, source_ids[item.block_id], item.quote)
+            items[key] = {"section": key[0], "block_id": key[1], "quote": key[2]}
+
+    evidence = verify_evidence({"items": list(items.values())}, redacted)
     original = {block.id: block.text for block in blocks}
     if any(original[item.block_id][item.start:item.end] != item.quote for item in evidence):
         raise DocumentError("EVIDENCE_DIFFERS_FROM_SOURCE")
-    return ExtractedResume(evidence, result.usage)
+    prompt = [usage.prompt_tokens for usage in usages]
+    completion = [usage.completion_tokens for usage in usages]
+    return ExtractedResume(evidence, Usage(sum(prompt) if None not in prompt else None,
+                                          sum(completion) if None not in completion else None))
